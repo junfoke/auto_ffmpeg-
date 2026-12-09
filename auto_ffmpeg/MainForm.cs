@@ -35,6 +35,7 @@ public class MainForm : Form
     System.Windows.Forms.Timer _logTimer = null!;
     CancellationTokenSource? _cts;
     bool _hadError;
+    bool _closeRequested;   // user closed the window mid-operation: cancel, let cleanup finish, then close
 
     // ====== Single tab ======
     readonly TextBox txtVideo     = new() { ReadOnly = true };
@@ -592,6 +593,26 @@ public class MainForm : Form
         if (fbd.ShowDialog(this) == DialogResult.OK) txtFolder.Text = fbd.SelectedPath;
     }
 
+    // Closing while ffmpeg/yt-dlp/aria2c run would orphan those processes and leave half-written
+    // files. Cancel first, let the operation clean up, then close from SetProcessingState(false).
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (_cts != null && !_closeRequested)
+        {
+            var answer = MessageBox.Show(this,
+                "Dang xu ly. Thoat se huy tac vu hien tai va xoa file dang tai do.\nBan co chac muon thoat?",
+                "Dang xu ly", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            e.Cancel = true;
+            if (answer != DialogResult.Yes) return;
+
+            _closeRequested = true;
+            SetStatus("Dang huy de thoat...");
+            _cts.Cancel();
+            return;
+        }
+        base.OnFormClosing(e);
+    }
+
     void SetProcessingState(bool isProcessing)
     {
         foreach (var btn in ActionButtons) btn.Enabled = !isProcessing;
@@ -609,6 +630,7 @@ public class MainForm : Form
             statusDot.BackColor = _hadError ? DangerColor : ReadyColor;
             _cts?.Dispose();
             _cts = null;
+            if (_closeRequested) BeginInvoke(Close);
         }
     }
 
@@ -637,6 +659,12 @@ public class MainForm : Form
     {
         lock (_logLock) _logBuf.Clear();
         txtLog.Clear();
+    }
+
+    void ReportFailure(Exception ex)
+    {
+        SetStatus("Loi: " + ex.Message, error: true);
+        AppendLog("[ERROR] " + ex);
     }
 
     void SetStatus(string text, bool error = false)
@@ -687,6 +715,7 @@ public class MainForm : Form
             SetStatus("Da huy.");
             AppendLog("[INFO] Nguoi dung da huy.");
         }
+        catch (Exception ex) { ReportFailure(ex); }
         finally
         {
             SetProcessingState(false);
@@ -767,6 +796,7 @@ public class MainForm : Form
         SetStatus($"Dang ghep {selected.Count} cap...");
         int totalPairs = selected.Count;
         int completedPairs = 0;
+        int failedPairs = 0;
 
         try
         {
@@ -778,24 +808,39 @@ public class MainForm : Form
                 item.SubItems[ColStatus].Text = "Dang xu ly...";
 
                 int cp = completedPairs;
-                bool ok = await FfmpegService.MergeAsync(
-                    info.Video!, info.Audio!, info.Output!,
-                    chkCopy.Checked, chkFallback.Checked, _cts!.Token,
-                    onProgress: pct => UpdateProgress((cp * 100 + pct) / totalPairs),
-                    onLog: AppendLog);
+                bool ok;
+                try
+                {
+                    ok = await FfmpegService.MergeAsync(
+                        info.Video!, info.Audio!, info.Output!,
+                        chkCopy.Checked, chkFallback.Checked, _cts!.Token,
+                        onProgress: pct => UpdateProgress((cp * 100 + pct) / totalPairs),
+                        onLog: AppendLog);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // one bad pair must not abort the rest of the batch
+                    AppendLog($"[ERROR] {info.Basename}: {ex.Message}");
+                    ok = false;
+                }
 
                 item.SubItems[ColStatus].Text = ok ? "OK" : "Loi";
+                if (!ok) failedPairs++;
                 completedPairs++;
                 UpdateProgress(completedPairs * 100 / totalPairs);
             }
 
-            SetStatus("Hoan tat batch.");
+            SetStatus(failedPairs == 0
+                    ? $"Hoan tat batch: {totalPairs}/{totalPairs} OK."
+                    : $"Xong batch: {totalPairs - failedPairs} OK, {failedPairs} loi (xem log).",
+                error: failedPairs > 0);
         }
         catch (OperationCanceledException)
         {
             SetStatus("Da huy batch.");
             AppendLog("[INFO] Nguoi dung da huy.");
         }
+        catch (Exception ex) { ReportFailure(ex); }
         finally
         {
             SetProcessingState(false);
@@ -822,10 +867,13 @@ public class MainForm : Form
                 txtCookiesFile.Text.Trim(), chkFastDownload.Checked, outDir, ct, AppendLog, OnDriveProgress);
         }
 
-        var videoTmp = Path.Combine(outDir, $"{cap.Title}.video.{cap.VideoExt}");
-        var audioTmp = Path.Combine(outDir, $"{cap.Title}.audio.{cap.AudioExt}");
+        var videoTmp = FileUtil.GetUniquePath(Path.Combine(outDir, $"{cap.Title}.video.{cap.VideoExt}"));
+        var audioTmp = FileUtil.GetUniquePath(Path.Combine(outDir, $"{cap.Title}.audio.{cap.AudioExt}"));
         var container = (cap.VideoExt == "mp4" && cap.AudioExt == "m4a") ? "mp4" : "mkv";
-        var outPath  = Path.Combine(outDir, $"{cap.Title}.{container}");
+        // an existing file with the same title is kept: save as "Title (1).mp4" instead of overwriting
+        var outPath  = FileUtil.GetUniquePath(Path.Combine(outDir, $"{cap.Title}.{container}"));
+        if (!string.Equals(Path.GetFileName(outPath), $"{cap.Title}.{container}", StringComparison.OrdinalIgnoreCase))
+            AppendLog($"[INFO] Da co file cung ten, se luu thanh: {Path.GetFileName(outPath)}");
 
         try
         {
@@ -907,6 +955,7 @@ public class MainForm : Form
             SetStatus("Da huy probe.");
             AppendLog("[INFO] Nguoi dung da huy.");
         }
+        catch (Exception ex) { ReportFailure(ex); }
         finally
         {
             progress.Style = ProgressBarStyle.Blocks;
@@ -930,7 +979,14 @@ public class MainForm : Form
             return;
         }
 
-        if (DriveDownloader.ResolveYtDlpPath() is null)
+        // Fast mode only needs yt-dlp as a fallback, but needs ffmpeg to merge video+audio;
+        // yt-dlp mode needs yt-dlp itself.
+        if (rdoFast.Checked && FfmpegService.ResolveFfmpegPath() is null)
+        {
+            MessageBox.Show(this, "Che do Nhanh can ffmpeg de ghep video + audio.\n- Dat ffmpeg.exe cung thu muc .exe cua ung dung, hoac\n- Them ffmpeg vao PATH.", "Thieu ffmpeg", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        if (!rdoFast.Checked && DriveDownloader.ResolveYtDlpPath() is null)
         {
             MessageBox.Show(this, "Khong tim thay yt-dlp.\n- Dat yt-dlp.exe cung thu muc .exe cua ung dung, hoac\n- Them yt-dlp vao PATH.", "Thieu yt-dlp", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
@@ -940,6 +996,8 @@ public class MainForm : Form
         SetProcessingState(true);
         progress.Style = ProgressBarStyle.Marquee;
         SetStatus("Dang tai video tu Google Drive...");
+        if (rdoFast.Checked && DriveDownloader.ResolveYtDlpPath() is null)
+            AppendLog("[WARN] Khong co yt-dlp: neu che do Nhanh that bai se khong co phuong an du phong.");
 
         try
         {
@@ -962,6 +1020,7 @@ public class MainForm : Form
             SetStatus("Da huy tai.");
             AppendLog("[INFO] Nguoi dung da huy.");
         }
+        catch (Exception ex) { ReportFailure(ex); }
         finally
         {
             progress.Style = ProgressBarStyle.Blocks;
@@ -1023,6 +1082,7 @@ public class MainForm : Form
             SetStatus("Da huy tai.");
             AppendLog("[INFO] Nguoi dung da huy.");
         }
+        catch (Exception ex) { ReportFailure(ex); }
         finally
         {
             progress.Style = ProgressBarStyle.Blocks;

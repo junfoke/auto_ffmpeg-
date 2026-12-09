@@ -53,92 +53,74 @@ public static class FfmpegService
         return null;
     }
 
-    public static string BuildArgs(string video, string audio, string output, bool useCopy)
+    public static IReadOnlyList<string> BuildArgs(string video, string audio, string output, bool useCopy)
     {
-        var codec = useCopy
-            ? "-c:v copy -c:a copy"
-            : "-c:v copy -c:a aac -b:a 192k";
-
-        var faststart = output.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ? "-movflags +faststart " : "";
-        return $"-hide_banner -loglevel warning -progress pipe:1 " +
-               $"-i \"{video}\" -i \"{audio}\" " +
-               $"-map 0:v:0 -map 1:a:0 {codec} " +
-               $"-shortest {faststart}-y \"{output}\"";
+        var a = new List<string> { "-hide_banner", "-loglevel", "warning", "-progress", "pipe:1",
+                                   "-i", video, "-i", audio,
+                                   "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy" };
+        if (useCopy) a.AddRange(["-c:a", "copy"]);
+        else a.AddRange(["-c:a", "aac", "-b:a", "192k"]);
+        a.Add("-shortest");
+        if (output.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)) a.AddRange(["-movflags", "+faststart"]);
+        a.AddRange(["-y", output]);
+        return a;
     }
 
     private const string HlsAllowedExts = "ts,mp4,m4s,aac,mpegts,dts";
+
+    // ffmpeg's -headers expects real CRLF-terminated header lines
+    private const string CrLf = "\r\n";
+
+    private static void AddHttpHeaderArgs(List<string> a, string referer, string userAgent)
+    {
+        if (!string.IsNullOrWhiteSpace(userAgent)) a.AddRange(["-user_agent", userAgent]);
+        if (!string.IsNullOrWhiteSpace(referer)) a.AddRange(["-headers", "Referer: " + referer + CrLf]);
+    }
 
     /// <summary>
     /// Build ffmpeg args to download an HLS (.m3u8) URL to an mp4 file, using the
     /// proven Bunny/mediadelivery parameters. referer/userAgent are omitted when empty.
     /// </summary>
-    public static string BuildHlsArgs(string url, string output, string referer, string userAgent, bool withProgress)
+    public static IReadOnlyList<string> BuildHlsArgs(string url, string output, string referer, string userAgent, bool withProgress)
     {
-        var ua = string.IsNullOrWhiteSpace(userAgent) ? "" : $"-user_agent \"{userAgent}\" ";
-        var hdr = string.IsNullOrWhiteSpace(referer) ? "" : $"-headers \"Referer: {referer}\\r\\n\" ";
-        var prog = withProgress ? "-progress pipe:1 " : "";
-        return $"-hide_banner -loglevel warning {prog}" +
-               $"{ua}{hdr}" +
-               $"-extension_picky 0 " +
-               $"-allowed_extensions {HlsAllowedExts} -allowed_segment_extensions {HlsAllowedExts} " +
-               $"-i \"{url}\" " +
-               $"-c copy -bsf:a aac_adtstoasc " +
-               $"-y \"{output}\"";
+        var a = new List<string> { "-hide_banner", "-loglevel", "warning" };
+        if (withProgress) a.AddRange(["-progress", "pipe:1"]);
+        AddHttpHeaderArgs(a, referer, userAgent);
+        a.AddRange(["-extension_picky", "0",
+                    "-allowed_extensions", HlsAllowedExts, "-allowed_segment_extensions", HlsAllowedExts,
+                    "-i", url,
+                    "-c", "copy", "-bsf:a", "aac_adtstoasc",
+                    "-y", output]);
+        return a;
     }
 
     /// <summary>
     /// Run ffprobe to get duration in microseconds. Returns 0 on failure.
     /// </summary>
-    public static async Task<long> GetDurationUsAsync(string filePath)
-    {
-        var ffprobePath = ResolveFfprobePath();
-        if (ffprobePath is null) return 0;
-
-        var psi = new ProcessStartInfo
-        {
-            FileName = ffprobePath,
-            Arguments = $"-v error -show_entries format=duration -of csv=p=0 \"{filePath}\"",
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            CreateNoWindow = true
-        };
-
-        try
-        {
-            using var p = Process.Start(psi);
-            if (p is null) return 0;
-            string? line = await p.StandardOutput.ReadLineAsync();
-            await p.WaitForExitAsync();
-            if (double.TryParse(line?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var secs))
-                return (long)(secs * 1_000_000);
-        }
-        catch { }
-        return 0;
-    }
+    public static Task<long> GetDurationUsAsync(string filePath) => ProbeDurationUsAsync([], filePath);
 
     /// <summary>
     /// ffprobe duration (µs) for an HLS URL, sending the same Referer/UA headers. 0 on failure.
     /// </summary>
-    public static async Task<long> GetHlsDurationUsAsync(string url, string referer, string userAgent)
+    public static Task<long> GetHlsDurationUsAsync(string url, string referer, string userAgent)
+    {
+        var headerArgs = new List<string>();
+        AddHttpHeaderArgs(headerArgs, referer, userAgent);
+        return ProbeDurationUsAsync(headerArgs, url);
+    }
+
+    private static async Task<long> ProbeDurationUsAsync(IEnumerable<string> extraArgs, string input)
     {
         var ffprobePath = ResolveFfprobePath();
         if (ffprobePath is null) return 0;
 
-        var ua = string.IsNullOrWhiteSpace(userAgent) ? "" : $"-user_agent \"{userAgent}\" ";
-        var hdr = string.IsNullOrWhiteSpace(referer) ? "" : $"-headers \"Referer: {referer}\\r\\n\" ";
-
-        var psi = new ProcessStartInfo
-        {
-            FileName = ffprobePath,
-            Arguments = $"-v error {ua}{hdr}-show_entries format=duration -of csv=p=0 \"{url}\"",
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            CreateNoWindow = true
-        };
+        var args = new List<string> { "-v", "error" };
+        args.AddRange(extraArgs);
+        args.AddRange(["-show_entries", "format=duration", "-of", "csv=p=0", input]);
 
         try
         {
-            using var p = Process.Start(psi);
+            using var p = Process.Start(ProcessUtil.StartInfo(ffprobePath, args));
             if (p is null) return 0;
             string? line = await p.StandardOutput.ReadLineAsync();
             await p.WaitForExitAsync();
@@ -169,7 +151,7 @@ public static class FfmpegService
         if (durationUs == 0) onLog?.Invoke("[INFO] Khong lay duoc thoi luong, thanh tien trinh se chay khong xac dinh.");
 
         var args = BuildHlsArgs(url, output, referer, userAgent, withProgress: true);
-        return await RunFfmpegAsync(ffmpegPath, args, durationUs, ct, onProgress, onLog);
+        return await RunFfmpegAsync(ffmpegPath, args, output, durationUs, ct, onProgress, onLog);
     }
 
     private static string? ResolveFfprobePath()
@@ -203,7 +185,7 @@ public static class FfmpegService
         if (useCopy)
         {
             var args = BuildArgs(video, audio, output, useCopy: true);
-            var ok = await RunFfmpegAsync(ffmpegPath, args, durationUs, ct, onProgress, onLog);
+            var ok = await RunFfmpegAsync(ffmpegPath, args, output, durationUs, ct, onProgress, onLog);
             if (ok) return true;
 
             onLog?.Invoke("[WARN] -c copy that bai, thu fallback AAC...");
@@ -213,23 +195,19 @@ public static class FfmpegService
         // Fallback or direct AAC
         var aacArgs = BuildArgs(video, audio, output, useCopy: false);
         onProgress?.Invoke(0); // reset progress for retry
-        return await RunFfmpegAsync(ffmpegPath, aacArgs, durationUs, ct, onProgress, onLog);
+        return await RunFfmpegAsync(ffmpegPath, aacArgs, output, durationUs, ct, onProgress, onLog);
     }
 
+    /// <summary>
+    /// Run ffmpeg. The output file is deleted when ffmpeg fails or is cancelled, because a
+    /// half-written mp4 (no moov atom) is unplayable and would otherwise look like a finished file.
+    /// </summary>
     private static async Task<bool> RunFfmpegAsync(
-        string ffmpegPath, string arguments, long durationUs,
+        string ffmpegPath, IReadOnlyList<string> arguments, string output, long durationUs,
         CancellationToken ct,
         Action<int>? onProgress, Action<string>? onLog)
     {
-        var psi = new ProcessStartInfo
-        {
-            FileName = ffmpegPath,
-            Arguments = arguments,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
+        var psi = ProcessUtil.StartInfo(ffmpegPath, arguments);
 
         using var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
 
@@ -269,11 +247,15 @@ public static class FfmpegService
         }
         catch (OperationCanceledException)
         {
-            try { p.Kill(entireProcessTree: true); } catch { }
+            await ProcessUtil.KillAndWaitAsync(p);
+            await FileUtil.TryDeleteAsync(output, onLog);
             throw;
         }
 
-        await stdoutTask;
-        return p.ExitCode == 0;
+        try { await stdoutTask; } catch (OperationCanceledException) { }
+        if (p.ExitCode == 0) return true;
+
+        await FileUtil.TryDeleteAsync(output, onLog);
+        return false;
     }
 }

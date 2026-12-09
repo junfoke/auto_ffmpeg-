@@ -69,39 +69,28 @@ public static class DriveDownloader
             ? browser
             : string.IsNullOrEmpty(profile) ? browser : $"{browser}:{profile}";
 
-        var cookieArg = !string.IsNullOrEmpty(cookiesFile) && File.Exists(cookiesFile)
-            ? $"--cookies \"{cookiesFile}\" "
-            : !string.IsNullOrEmpty(browserSpec)
-                ? $"--cookies-from-browser \"{browserSpec}\" "
-                : "";
+        var args = new List<string>();
+        if (!string.IsNullOrEmpty(cookiesFile) && File.Exists(cookiesFile))
+            args.AddRange(["--cookies", cookiesFile]);
+        else if (!string.IsNullOrEmpty(browserSpec))
+            args.AddRange(["--cookies-from-browser", browserSpec]);
 
         // aria2c downloads in parallel segments (like IDM), bypassing Drive's single-connection throttle
-        var aria2cArg = "";
         if (useAria2c)
         {
             var aria2c = ResolveAria2cPath();
             if (aria2c != null)
-                aria2cArg = $"--downloader \"{aria2c}\" --downloader-args \"aria2c:-x 16 -s 16 -k 1M\" ";
+                args.AddRange(["--downloader", aria2c, "--downloader-args", "aria2c:-x 16 -s 16 -k 1M"]);
             else
                 onLog?.Invoke("[WARN] Khong tim thay aria2c.exe, tai bang che do thuong (cham hon). Dat aria2c.exe cung thu muc ung dung de tang toc.");
         }
 
-        var psi = new ProcessStartInfo
-        {
-            // --newline forces yt-dlp to emit progress on separate lines so we can parse %
-            Arguments = $"{cookieArg}{aria2cArg}--newline \"{url}\" -o \"%(title)s.%(ext)s\"",
-            FileName = ytdlp,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            WorkingDirectory = outputDir
-        };
+        // --newline forces yt-dlp to emit progress on separate lines so we can parse %
+        args.AddRange(["--newline", url, "-o", "%(title)s.%(ext)s"]);
+        var psi = ProcessUtil.StartInfo(ytdlp, args, workingDirectory: outputDir);
 
         // snapshot existing files so a cancel only deletes partials we created
-        HashSet<string> filesBefore;
-        try { filesBefore = Directory.EnumerateFiles(outputDir).ToHashSet(StringComparer.OrdinalIgnoreCase); }
-        catch { filesBefore = new(StringComparer.OrdinalIgnoreCase); }
+        var filesBefore = SnapshotFiles(outputDir);
 
         using var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
 
@@ -126,7 +115,7 @@ public static class DriveDownloader
         }
         catch (OperationCanceledException)
         {
-            try { proc.Kill(entireProcessTree: true); } catch { }
+            await ProcessUtil.KillAndWaitAsync(proc);
             await CleanupPartialsAsync(outputDir, filesBefore, onLog);
             throw;
         }
@@ -143,7 +132,13 @@ public static class DriveDownloader
     /// Delete yt-dlp partial/temp files created during this download (those not present in filesBefore).
     /// Retries briefly since the killed process may still hold the file handle.
     /// </summary>
-    private static async Task CleanupPartialsAsync(string dir, HashSet<string> filesBefore, Action<string>? onLog)
+    internal static HashSet<string> SnapshotFiles(string dir)
+    {
+        try { return Directory.EnumerateFiles(dir).ToHashSet(StringComparer.OrdinalIgnoreCase); }
+        catch { return new(StringComparer.OrdinalIgnoreCase); }
+    }
+
+    internal static async Task CleanupPartialsAsync(string dir, HashSet<string> filesBefore, Action<string>? onLog)
     {
         List<string> targets;
         try
@@ -155,22 +150,6 @@ public static class DriveDownloader
         catch { return; }
 
         foreach (var f in targets)
-        {
-            for (int attempt = 0; attempt < 3; attempt++)
-            {
-                try
-                {
-                    File.Delete(f);
-                    onLog?.Invoke($"[INFO] Da xoa file tai do: {Path.GetFileName(f)}");
-                    break;
-                }
-                catch (IOException) when (attempt < 2) { await Task.Delay(200); }
-                catch (Exception ex)
-                {
-                    onLog?.Invoke($"[WARN] Khong xoa duoc {Path.GetFileName(f)}: {ex.Message}");
-                    break;
-                }
-            }
-        }
+            await FileUtil.TryDeleteAsync(f, onLog);
     }
 }

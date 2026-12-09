@@ -723,13 +723,9 @@ public sealed class GoogleVideoCapturer : Form
         {
             // Use the real file URL so yt-dlp extracts successfully and writes the cookie jar
             // (a generic drive.google.com/ URL is "Unsupported URL" and yt-dlp exits without writing cookies).
-            var psi = new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = ytdlp,
-                Arguments = $"--cookies-from-browser \"{browser}\" --cookies \"{tmp}\" --skip-download --no-warnings \"https://drive.google.com/file/d/{fileId}/view\"",
-                UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true
-            };
+            var psi = ProcessUtil.StartInfo(ytdlp,
+                ["--cookies-from-browser", browser, "--cookies", tmp, "--skip-download", "--no-warnings",
+                 $"https://drive.google.com/file/d/{fileId}/view"]);
             using var p = System.Diagnostics.Process.Start(psi)!;
             var stderrTask = p.StandardError.ReadToEndAsync();
             await p.WaitForExitAsync();

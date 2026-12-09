@@ -40,30 +40,26 @@ public static class Aria2Downloader
         // download-restricted file. The browser succeeds with a top-level NAVIGATION request: besides
         // the Cookie, it carries Sec-Fetch-* + Upgrade-Insecure-Requests headers that the server checks
         // (the URL is origin-bound: obr=..., source=webdrive). Replicate that exact shape.
-        var cookieArg = "";
-        if (!string.IsNullOrEmpty(cookieHeader))
-            cookieArg = $"--header=\"Cookie: {cookieHeader}\" " +
-                        "--header=\"Sec-Fetch-Site: none\" " +
-                        "--header=\"Sec-Fetch-Mode: navigate\" " +
-                        "--header=\"Sec-Fetch-User: ?1\" " +
-                        "--header=\"Sec-Fetch-Dest: document\" " +
-                        "--header=\"Upgrade-Insecure-Requests: 1\" " +
-                        "--header=\"Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8\" ";
-
-        var psi = new ProcessStartInfo
+        var args = new List<string>
         {
-            FileName = aria2c,
-            Arguments = $"-x 16 -s 16 -k 1M --console-log-level=warn --summary-interval=1 " +
-                        $"--allow-overwrite=true --auto-file-renaming=false " +
-                        $"--user-agent=\"{ua}\" " +
-                        $"--referer=\"https://drive.google.com/\" " +
-                        cookieArg +
-                        $"-d \"{dir}\" -o \"{file}\" \"{url}\"",
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
+            "-x", "16", "-s", "16", "-k", "1M", "--console-log-level=warn", "--summary-interval=1",
+            "--allow-overwrite=true", "--auto-file-renaming=false",
+            $"--user-agent={ua}",
+            "--referer=https://drive.google.com/"
         };
+        if (!string.IsNullOrEmpty(cookieHeader))
+            args.AddRange([
+                $"--header=Cookie: {cookieHeader}",
+                "--header=Sec-Fetch-Site: none",
+                "--header=Sec-Fetch-Mode: navigate",
+                "--header=Sec-Fetch-User: ?1",
+                "--header=Sec-Fetch-Dest: document",
+                "--header=Upgrade-Insecure-Requests: 1",
+                "--header=Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"
+            ]);
+        args.AddRange(["-d", dir, "-o", file, url]);
+
+        var psi = ProcessUtil.StartInfo(aria2c, args);
 
         using var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
         void HandleLine(string? data)
@@ -86,22 +82,12 @@ public static class Aria2Downloader
         }
         catch (OperationCanceledException)
         {
-            try { proc.Kill(entireProcessTree: true); } catch { }
-            await TryDeleteAsync(outputPath);
-            await TryDeleteAsync(outputPath + ".aria2");
+            await ProcessUtil.KillAndWaitAsync(proc);
+            await FileUtil.TryDeleteAsync(outputPath, onLog);
+            await FileUtil.TryDeleteAsync(outputPath + ".aria2", onLog);
             throw;
         }
 
         return proc.ExitCode == 0;
-    }
-
-    private static async Task TryDeleteAsync(string path)
-    {
-        for (int attempt = 0; attempt < 3; attempt++)
-        {
-            try { if (File.Exists(path)) File.Delete(path); return; }
-            catch (IOException) when (attempt < 2) { await Task.Delay(200); }
-            catch { return; }
-        }
     }
 }

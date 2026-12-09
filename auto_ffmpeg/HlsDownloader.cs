@@ -27,21 +27,16 @@ public static class HlsDownloader
             return false;
         }
 
-        var refArg = string.IsNullOrWhiteSpace(referer) ? "" : $"--add-header \"Referer:{referer}\" ";
-        var uaArg = string.IsNullOrWhiteSpace(userAgent) ? "" : $"--user-agent \"{userAgent}\" ";
+        var args = new List<string>();
+        if (!string.IsNullOrWhiteSpace(referer)) args.AddRange(["--add-header", $"Referer:{referer}"]);
+        if (!string.IsNullOrWhiteSpace(userAgent)) args.AddRange(["--user-agent", userAgent]);
+        // --newline forces yt-dlp to emit progress on separate lines so we can parse %
+        args.AddRange(["--newline", url, "-o", output]);
 
-        var psi = new ProcessStartInfo
-        {
-            // --newline forces yt-dlp to emit progress on separate lines so we can parse %
-            Arguments = $"{refArg}{uaArg}--newline \"{url}\" -o \"{output}\"",
-            FileName = ytdlp,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
+        var outDir = Path.GetDirectoryName(Path.GetFullPath(output))!;
+        var filesBefore = DriveDownloader.SnapshotFiles(outDir);
 
-        using var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+        using var proc = new Process { StartInfo = ProcessUtil.StartInfo(ytdlp, args), EnableRaisingEvents = true };
 
         proc.OutputDataReceived += (_, e) =>
         {
@@ -63,7 +58,8 @@ public static class HlsDownloader
         }
         catch (OperationCanceledException)
         {
-            try { proc.Kill(entireProcessTree: true); } catch { }
+            await ProcessUtil.KillAndWaitAsync(proc);
+            await DriveDownloader.CleanupPartialsAsync(outDir, filesBefore, onLog);
             throw;
         }
 
