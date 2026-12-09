@@ -1,6 +1,6 @@
 # Auto FFmpeg Muxer
 
-Ứng dụng Windows (WinForms, .NET 8) để **ghép video + audio bằng ffmpeg** và **tải video từ Google Drive**. Giao diện tiếng Việt, 3 tab công việc, log thời gian thực và thanh tiến trình.
+Ứng dụng Windows (WinForms, .NET 8) để **ghép video + audio bằng ffmpeg** và **tải video từ Google Drive / link m3u8 (HLS)**. Giao diện tiếng Việt, 4 tab công việc, log thời gian thực và thanh tiến trình.
 
 > Đây là một desktop app dùng cá nhân — không phải thư viện. Build ra `auto_ffmpeg.exe` rồi chạy trực tiếp.
 
@@ -16,6 +16,7 @@ Chọn (hoặc kéo-thả) 1 file video `.mp4` + 1 file audio, ghép thành `.mp
 Quét một thư mục, tự ghép các file **trùng tên cơ sở** (ví dụ `bai1.mp4` + `bai1.m4a`).
 - Hỗ trợ nhiều định dạng audio, ưu tiên theo thứ tự `.m4a > .aac > .mp3 > .wav > .flac > .opus > .ogg`.
 - Tick chọn từng cặp, hiển thị trạng thái OK/Lỗi cho từng dòng.
+- Một cặp lỗi không làm dừng cả batch; cuối batch báo tổng `X OK, Y lỗi`.
 
 ### 3. Tải từ Google Drive (`Tai tu Google Drive`)
 Dán link share Drive và tải về. Có 2 phương thức:
@@ -28,6 +29,23 @@ Dán link share Drive và tải về. Có 2 phương thức:
 
 Hỗ trợ tái sử dụng cookie từ trình duyệt (Chrome/Firefox/Edge/Brave) hoặc file `cookies.txt`
 để tải file yêu cầu đăng nhập.
+
+Nếu thư mục lưu đã có file trùng tên, app lưu thành `Tên (1).mp4`… chứ không ghi đè.
+
+### 4. Tải m3u8 (HLS)
+Dán link `.m3u8`, chọn nơi lưu `.mp4`. Có ô **Referer** (mặc định `https://iframe.mediadelivery.net/`)
+và **User-Agent** cho các nguồn kiểm tra header (vd. Bunny/mediadelivery); để trống thì không gửi.
+
+- **ffmpeg** — _mặc định_, nhanh, `-c copy` + `aac_adtstoasc`; có % tiến trình nếu ffprobe đọc được
+  thời lượng. Không resume được khi rớt mạng.
+- **yt-dlp** — tự resume khi rớt mạng.
+
+### Hủy, lỗi và đóng app
+- Bấm **Hủy**: tiến trình con (ffmpeg / yt-dlp / aria2c) bị kill cả cây, file đang ghi dở
+  (`.mp4` thiếu moov, `.part`, `.aria2`…) bị xóa.
+- ffmpeg chạy lỗi: file xuất dở dang cũng bị xóa, không để lại file "trông như xong" mà không mở được.
+- **Đóng cửa sổ khi đang chạy**: app hỏi xác nhận, hủy tác vụ, dọn file rồi mới thoát — không để
+  tiến trình chạy ngầm.
 
 ## Cách tải nhanh hoạt động (DASH qua trình duyệt)
 
@@ -49,8 +67,9 @@ duyệt đạt tốc độ cao bằng cách bắn nhiều request `&range=START-
 - **Windows** + **.NET 8 SDK** (target `net8.0-windows`, WinForms).
 - **WebView2 Runtime** (cho phương thức tải nhanh) — thường đã có sẵn trên Windows 10/11.
 - Các công cụ ngoài, đặt **cùng thư mục `.exe`** hoặc **trên `PATH`**:
-  - `ffmpeg.exe` / `ffprobe.exe` — bắt buộc để ghép.
-  - `yt-dlp.exe` — cho phương thức tải "Thường" và fallback.
+  - `ffmpeg.exe` / `ffprobe.exe` — bắt buộc để ghép, cho tải Drive chế độ Nhanh và tải m3u8 bằng ffmpeg.
+  - `yt-dlp.exe` — bắt buộc cho chế độ Drive "Thường" và m3u8 bằng yt-dlp; ở chế độ Drive "Nhanh"
+    chỉ là phương án dự phòng (thiếu thì vẫn chạy, chỉ mất fallback).
   - `aria2c.exe` — tùy chọn, tăng tốc yt-dlp.
 
 App tự dò công cụ: ưu tiên file cạnh ứng dụng (`AppContext.BaseDirectory`), nếu không có thì
@@ -67,7 +86,8 @@ dotnet run --project auto_ffmpeg
 
 ## Test
 
-Unit test (xUnit) cho các helper thuần (`DriveLink`, `DashStream`):
+Unit test (xUnit) cho các helper thuần: `DriveLink`, `DashStream`, `ProgressiveTranscodes`,
+dựng tham số ffmpeg (`MergeArgsTests`, `HlsArgsTests`) và `FileUtil` (đặt tên không trùng, xóa file):
 
 ```sh
 dotnet test
@@ -81,14 +101,21 @@ dotnet test
 | File | Vai trò |
 |------|---------|
 | `Program.cs`, `MainForm.cs` | Điểm vào + toàn bộ UI WinForms và luồng điều khiển |
-| `FfmpegService.cs` | Dò ffmpeg/ffprobe, dựng tham số, chạy ffmpeg + parse tiến trình |
+| `FfmpegService.cs` | Dò ffmpeg/ffprobe, dựng tham số (ghép + HLS), chạy ffmpeg + parse tiến trình, xóa output khi hủy/lỗi |
+| `HlsDownloader.cs` | Tải m3u8 bằng yt-dlp, dọn `.part` khi hủy |
+| `FileUtil.cs` | `FileUtil` (tên file không trùng, xóa có retry) + `ProcessUtil` (dựng `ProcessStartInfo` bằng `ArgumentList`, kill cả cây tiến trình) |
 | `DriveDownloader.cs` | Tải Drive bằng yt-dlp (+ aria2c), dọn file dở khi hủy |
 | `GoogleVideoCapturer.cs` | WebView2 + CDP: bắt URL `videoplayback`, tải qua browser network stack |
 | `DriveSegmentDownloader.cs` | Tải song song theo `&range=` bằng HttpClient (16 luồng) |
-| `Aria2Downloader.cs` | Wrapper gọi `aria2c` đa luồng |
+| `Aria2Downloader.cs` | Wrapper gọi `aria2c` đa luồng (hiện không được gọi từ UI) |
+| `ProgressiveTranscodes.cs` | Parse JSON progressive transcode của Drive (nút Probe debug) |
 | `DashStream.cs` | Helper thuần xử lý URL googlevideo (mime, strip params, query param) |
 | `DriveLink.cs` | Trích `fileId` từ link share Drive |
-| `PairInfo.cs`, `DashStream.cs` | Model dữ liệu |
-| `auto_ffmpeg.Tests/` | Unit test xUnit cho `DriveLink`, `DashStream` |
+| `PairInfo.cs` | Model dữ liệu cặp video/audio cho batch |
+| `auto_ffmpeg.Tests/` | Unit test xUnit (xem mục Test) |
+
+> Mọi tiến trình ngoài đều được gọi qua `ProcessUtil.StartInfo(exe, args)` — truyền từng tham số qua
+> `ArgumentList`, **không** ghép chuỗi, để tên file / URL / User-Agent chứa dấu cách hay `"` không làm
+> vỡ dòng lệnh.
 </content>
 </invoke>
