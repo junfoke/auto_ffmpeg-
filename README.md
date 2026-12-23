@@ -1,6 +1,6 @@
 # Auto FFmpeg Muxer
 
-Ứng dụng Windows (WinForms, .NET 8) để **ghép video + audio bằng ffmpeg** và **tải video từ Google Drive / link m3u8 (HLS)**. Giao diện tiếng Việt, 4 tab công việc, log thời gian thực và thanh tiến trình.
+Ứng dụng Windows (WinForms, .NET 8) để **ghép video + audio bằng ffmpeg** và **tải video từ Google Drive / link m3u8 (HLS)**. Giao diện tiếng Việt, 5 tab công việc (có cả tab chế GIF / meme cho vui), log thời gian thực và thanh tiến trình.
 
 > Đây là một desktop app dùng cá nhân — không phải thư viện. Build ra `auto_ffmpeg.exe` rồi chạy trực tiếp.
 
@@ -39,6 +39,18 @@ và **User-Agent** cho các nguồn kiểm tra header (vd. Bunny/mediadelivery);
 - **ffmpeg** — _mặc định_, nhanh, `-c copy` + `aac_adtstoasc`; có % tiến trình nếu ffprobe đọc được
   thời lượng. Không resume được khi rớt mạng.
 - **yt-dlp** — tự resume khi rớt mạng.
+
+### 5. Chế GIF / meme (`Che GIF / meme`)
+Kéo thả (hoặc chọn) 1 video, cắt một đoạn ngắn (tối đa 15 giây) và biến nó thành ảnh động để gửi bạn bè.
+- Chỉnh **điểm bắt đầu / độ dài**, **chiều rộng** (320/480/640), **FPS**, **tốc độ** (0.5x–2x).
+- Hiệu ứng **chạy ngược** và **boomerang** (chạy xuôi rồi ngược, lặp mượt).
+- **Chữ meme** trên/dưới: chữ trắng viền đen, tự in hoa, tự thu nhỏ khi câu dài. Dùng font Impact; câu
+  có dấu tiếng Việt thì tự chuyển sang Arial Bold để không lỗi dấu.
+- Xuất **GIF** (bảng màu tối ưu bằng `palettegen`/`paletteuse`, lặp vô hạn) hoặc **MP4** ngắn, không tiếng.
+- Có ảnh **xem trước** ngay trong tab; làm xong GIF thì GIF chạy luôn ở khung xem trước. Double-click để mở file.
+- File lưu cạnh video gốc: `<tên>_meme.gif` / `<tên>_meme.mp4` (không ghi đè, trùng tên thì thêm `(1)`).
+
+Logic dựng lệnh ffmpeg nằm ở `MemeMaker.cs` (có test trong `MemeArgsTests.cs`), giao diện ở `MainForm.Meme.cs`.
 
 ### Hủy, lỗi và đóng app
 - Bấm **Hủy**: tiến trình con (ffmpeg / yt-dlp / aria2c) bị kill cả cây, file đang ghi dở

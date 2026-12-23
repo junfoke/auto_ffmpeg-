@@ -202,7 +202,7 @@ public static class FfmpegService
     /// Run ffmpeg. The output file is deleted when ffmpeg fails or is cancelled, because a
     /// half-written mp4 (no moov atom) is unplayable and would otherwise look like a finished file.
     /// </summary>
-    private static async Task<bool> RunFfmpegAsync(
+    internal static async Task<bool> RunFfmpegAsync(
         string ffmpegPath, IReadOnlyList<string> arguments, string output, long durationUs,
         CancellationToken ct,
         Action<int>? onProgress, Action<string>? onLog)

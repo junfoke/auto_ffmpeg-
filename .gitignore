@@ -81,3 +81,8 @@ ffmpeg.exe
 
 # Superpowers working docs (plans/specs) - keep local only
 docs/superpowers/
+
+# Release packages (bundled ffmpeg/yt-dlp/aria2c) - too large for GitHub (100 MB limit)
+*.zip
+*.7z
+*.rar

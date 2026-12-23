@@ -3,7 +3,7 @@ namespace auto_ffmpeg;
 using System.Drawing;
 using System.Text;
 
-public class MainForm : Form
+public partial class MainForm : Form
 {
     // ====== Theme ======
     static readonly Color BgColor      = Color.FromArgb(245, 246, 248);
@@ -83,14 +83,15 @@ public class MainForm : Form
     readonly Button btnDownloadHls = new() { Text = "TAI VE", Width = 180, Height = 38 };
 
     Button[] ActionButtons => [btnRun, btnBatchMerge, btnDownloadDrive, btnProbeProgressive, btnScan, btnDownloadHls,
-                                btnPickVideo, btnPickAudio, btnPickOutput, btnPickFolder, btnPickCookies, btnPickDriveOutDir];
+                                btnPickVideo, btnPickAudio, btnPickOutput, btnPickFolder, btnPickCookies, btnPickDriveOutDir,
+                                btnMakeMeme, btnMemePreview, btnPickMemeVideo];
 
     public MainForm()
     {
         Text = "Auto FFmpeg Muxer";
         StartPosition = FormStartPosition.CenterScreen;
         Width = 940;
-        Height = 840;
+        Height = 900;
         Font = new Font("Segoe UI", 10f);
         BackColor = BgColor;
         ForeColor = TextColor;
@@ -129,7 +130,7 @@ public class MainForm : Form
         };
         var headerSub = new Label
         {
-            Text = "Ghep video + audio  -  Tai video tu Google Drive",
+            Text = "Ghep video + audio  -  Tai video tu Google Drive / m3u8  -  Che GIF / meme",
             Font = new Font("Segoe UI", 9f),
             ForeColor = MutedColor,
             AutoSize = true,
@@ -145,8 +146,8 @@ public class MainForm : Form
         {
             Dock = DockStyle.Fill,
             Padding = new Point(14, 8),
-            SizeMode = TabSizeMode.Fixed,
-            ItemSize = new Size(190, 34)
+            SizeMode = TabSizeMode.Normal,
+            ItemSize = new Size(0, 34)
         };
         var tabSingle = new TabPage("Ghep 1 cap") { AllowDrop = true, BackColor = BgColor, Padding = new Padding(14) };
         var tabBatch  = new TabPage("Ghep theo thu muc") { AllowDrop = true, BackColor = BgColor, Padding = new Padding(14) };
@@ -155,7 +156,9 @@ public class MainForm : Form
         tabs.TabPages.Add(tabSingle);
         tabs.TabPages.Add(tabBatch);
         tabs.TabPages.Add(tabDrive);
+        var tabMeme   = new TabPage("Che GIF / meme") { AllowDrop = true, BackColor = BgColor, Padding = new Padding(14) };
         tabs.TabPages.Add(tabHls);
+        tabs.TabPages.Add(tabMeme);
 
         // ====== Single tab content ======
         tabSingle.Controls.Add(BuildCard(BuildSingleCard()));
@@ -168,6 +171,9 @@ public class MainForm : Form
 
         // ====== HLS tab content ======
         tabHls.Controls.Add(BuildCard(BuildHlsCard()));
+
+        // ====== Meme tab content ======
+        tabMeme.Controls.Add(BuildCard(BuildMemeCard()));
 
         // ====== Bottom shared area ======
         var bottom = new Panel { Dock = DockStyle.Fill, BackColor = BgColor, Padding = new Padding(14, 6, 14, 14) };
@@ -227,7 +233,7 @@ public class MainForm : Form
         // ====== Root layout ======
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = BgColor };
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 84));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 400));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 460));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         header.Dock = DockStyle.Fill;
         bottom.Dock = DockStyle.Fill;
@@ -237,6 +243,7 @@ public class MainForm : Form
         Controls.Add(root);
 
         WireEvents(tabSingle, tabBatch);
+        WireMemeEvents(tabMeme);
         StartLogTimer();
     }
 
